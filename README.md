@@ -19,7 +19,8 @@ middle of the menu bar, showing your T3 Code threads and the usage limits of you
 
   <img src="docs/compact.png" alt="The compact island in the middle of a menu bar on a display without a notch">
 - **Expanded:** click the island. It shows a card per provider (session and weekly windows, time to reset;
-  Antigravity's grouped by model family, and a sign-in hint for a provider whose limits T3 can't read yet),
+  Antigravity's grouped by model family, and T3's hint for a provider whose limits it can't read yet, such as
+  signing in or allowing usage access),
   then the threads in sections: waiting on you, working (up to 3 working rows are always kept) and snoozed.
   Under each title, a live line shows what the thread is saying or doing: its latest step while it works
   (`$ swift build`, "Edited Store.swift", "Thinking…"), its question, its error, or the start of its last

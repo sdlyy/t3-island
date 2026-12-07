@@ -138,6 +138,8 @@ final class T3Reader: @unchecked Sendable {
             let checkedAt: String?
             let windows: [Window]?
             let unavailable: Unavailable?
+            /// T3 reads this provider's limits only once the user allows usage access for it.
+            let needsUsageAccess: Bool?
         }
         struct Unavailable: Decodable {
             let reason: String?
@@ -186,17 +188,20 @@ final class T3Reader: @unchecked Sendable {
                                    resetsAt: date(w.resetsAt))
             }
             if windows.isEmpty {
-                guard let unavailable = limits.unavailable else { continue }
-                if unavailable.reason == "unsupported" {
+                if limits.needsUsageAccess == true {
+                    note = "Allow usage access in T3 to show these limits."
+                } else if let unavailable = limits.unavailable, unavailable.reason == "unsupported" {
                     // Limits T3 can't read with this sign-in. Show its hint, such as "Sign in with Google…", if any.
                     guard let message = unavailable.message else { continue }
                     note = message
-                } else {
+                } else if let unavailable = limits.unavailable {
                     // A failed check blanks T3's cache; keep the last values seen instead of dropping the card.
                     let previous = providerCache.value.first { $0.id == id && !$0.windows.isEmpty }
                     windows = previous?.windows ?? []
                     checkedAt = previous?.checkedAt
                     note = unavailable.message ?? "T3 could not check these limits."
+                } else {
+                    continue
                 }
             }
             result.append(ProviderLimits(
