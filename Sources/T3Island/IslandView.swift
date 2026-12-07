@@ -85,6 +85,15 @@ struct IslandView: View {
     }
 }
 
+extension HorizontalAlignment {
+    private enum NotchCentre: AlignmentID {
+        static func defaultValue(in d: ViewDimensions) -> CGFloat { d[HorizontalAlignment.center] }
+    }
+
+    /// The middle of the compact island's notch gap; the island's middle when it has none.
+    static let notchCentre = HorizontalAlignment(NotchCentre.self)
+}
+
 /// Fills what it's offered and pins the island to its edge in it, centred at `along` (or in the middle)
 /// but kept inside, so an island near a screen corner opens towards the screen.
 private struct EdgePin: Layout {
@@ -99,11 +108,13 @@ private struct EdgePin: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let island = subviews.first else { return }
         let size = island.sizeThatFits(ProposedViewSize(bounds.size))
-        func start(_ length: CGFloat, in span: CGFloat) -> CGFloat {
-            max(0, min((along ?? span / 2) - length / 2, span - length))
+        func start(_ length: CGFloat, in span: CGFloat, anchor: CGFloat? = nil) -> CGFloat {
+            max(0, min((along ?? span / 2) - (anchor ?? length / 2), span - length))
         }
+        // Along the menu bar, the compact island's notch gap goes on `along` rather than its middle.
+        let notchCentre = island.dimensions(in: ProposedViewSize(size))[.notchCentre]
         let origin = switch edge {
-        case .top: CGPoint(x: bounds.minX + start(size.width, in: bounds.width), y: bounds.minY)
+        case .top: CGPoint(x: bounds.minX + start(size.width, in: bounds.width, anchor: notchCentre), y: bounds.minY)
         case .left: CGPoint(x: bounds.minX, y: bounds.minY + start(size.height, in: bounds.height))
         case .right: CGPoint(x: bounds.maxX - size.width, y: bounds.minY + start(size.height, in: bounds.height))
         }
@@ -119,8 +130,6 @@ private struct CompactIsland: View {
     let edge: IslandEdge
     let hovering: Bool
     @EnvironmentObject private var settings: SettingsStore
-    @State private var leftWidth: CGFloat = 0
-    @State private var rightWidth: CGFloat = 0
 
     var body: some View {
         if edge == .top { menuBar } else { side }
@@ -131,7 +140,8 @@ private struct CompactIsland: View {
         VStack(spacing: 10) {
             ThreadGlance(threads: settings.value.visible(store.threads), settings: settings.value, size: 20,
                          axis: .vertical)
-            LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value, axis: .vertical)
+            LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value, axis: .vertical,
+                        hovering: hovering)
         }
         .fixedSize()
         .padding(.vertical, 8 + (hovering ? 4 : 0))
@@ -140,28 +150,26 @@ private struct CompactIsland: View {
     }
 
     @ViewBuilder private var menuBar: some View {
-        // Over a notch both ears take the wider one's width so the island stays centred on it;
-        // without a notch each ear just fits its content.
+        // Over a notch each ear fits its own side, so the island takes no more of the menu bar than it needs;
+        // the gap between them marks where the notch is, for EdgePin to put on it.
         let grow: CGFloat = hovering ? 8 : 0
-        let ear: CGFloat? = notch.hasNotch ? max(leftWidth, rightWidth, IslandView.earWidth) + grow : nil
+        let ear: CGFloat? = notch.hasNotch ? IslandView.earWidth : nil
 
         HStack(spacing: 0) {
             ThreadGlance(threads: settings.value.visible(store.threads), settings: settings.value,
                          size: min(20, notch.height - 6), axis: .horizontal)
                 .fixedSize()
-                .onGeometryChange(for: CGFloat.self, of: \.size.width) { width in
-                    withAnimation(Theme.shuffle) { leftWidth = width }
-                }
-                .frame(width: ear, alignment: .trailing)
+                .frame(minWidth: ear, alignment: .trailing)
                 .padding(.trailing, 6)
             Color.clear.frame(width: notch.hasNotch ? notch.width : 4)
-            LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value, axis: .horizontal)
+                .alignmentGuide(.notchCentre) { $0[HorizontalAlignment.center] }
+            LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value, axis: .horizontal,
+                        hovering: hovering)
                 .fixedSize()
-                .onGeometryChange(for: CGFloat.self, of: \.size.width) { rightWidth = $0 }
-                .frame(width: ear, alignment: .leading)
+                .frame(minWidth: ear, alignment: .leading)
                 .padding(.leading, 6)
         }
-        .padding(.horizontal, notch.hasNotch ? 8 : 8 + grow / 2)
+        .padding(.horizontal, 8 + grow / 2)
         .frame(height: notch.height + (hovering ? 4 : 0))
     }
 }
@@ -222,60 +230,94 @@ private struct ThreadGlance: View {
     }
 }
 
-/// One ring per provider, in the provider's colour, for the window chosen in settings: by default each window
-/// in turn, tagged with which one it is, the ring sweeping to the next every few seconds.
+/// The collapsed island's rings, in each provider's colour: one per pinned window, and for a provider with
+/// none, the window chosen in settings (by default each window in turn, the ring sweeping to the next every
+/// few seconds). Pinned and turning rings carry a tag naming their window.
 private struct LimitGlance: View {
     let providers: [ProviderLimits]
     let settings: IslandSettings
     /// Along the menu bar each ring has its number beside it; on a side edge, below it.
     let axis: Axis
+    /// Tags set to show on hover slide out while the pointer is on the island.
+    var hovering = false
+    /// Off where room is short, leaving each ring and its tag.
+    var numbers = true
 
     static let rotateEvery: TimeInterval = 10
 
+    private struct Ring: Identifiable {
+        /// A turning ring keeps its provider's id, so it sweeps between windows instead of being replaced.
+        let id: String
+        let provider: ProviderLimits
+        let window: LimitWindow
+        let tagged: Bool
+        /// The windows this ring can show, whose widest number and tag it keeps room for.
+        let range: [LimitWindow]
+    }
+
+    private func rings(at now: Date) -> [Ring] {
+        providers.flatMap { provider -> [Ring] in
+            let pinned = provider.windows.filter { settings.isPinned($0, of: provider) }
+            if !pinned.isEmpty {
+                return pinned.map { Ring(id: "\(provider.id)/\($0.id)", provider: provider, window: $0, tagged: true, range: [$0]) }
+            }
+            switch settings.islandWindow {
+            case .pinnedOnly:
+                return []
+            case .rotate:
+                guard let window = provider.rotating(at: now, every: Self.rotateEvery) else { return [] }
+                return [Ring(id: provider.id, provider: provider, window: window, tagged: provider.windows.count > 1,
+                             range: provider.windows)]
+            case .session, .weekly, .tightest:
+                guard let window = provider.tightest(at: now, kind: settings.islandWindow.kind) else { return [] }
+                return [Ring(id: provider.id, provider: provider, window: window, tagged: false, range: [window])]
+            }
+        }
+    }
+
     var body: some View {
         let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
-        let ring = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 3))
         let rotating = settings.islandWindow == .rotate
         TimelineView(.periodic(from: .now, by: rotating ? Self.rotateEvery : 30)) { timeline in
             let now = timeline.date
+            let rings = rings(at: now)
             stack {
-                if !providers.isEmpty && providers.allSatisfy({ $0.windows.isEmpty }) {
+                if rings.isEmpty && !providers.isEmpty {
                     Text("–").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted)
                 }
-                ForEach(providers) { provider in
-                    let window = rotating
-                        ? provider.rotating(at: now, every: Self.rotateEvery)
-                        : provider.tightest(at: now, kind: settings.islandWindow.kind)
-                    if let window {
-                        let left = window.remaining(at: now)
-                        let shown = Int(settings.shown(left).rounded())
-                        ring {
-                            RingGauge(fraction: settings.shown(left) / 100, color: Theme.accent(provider))
-                                .frame(width: 12, height: 12)
-                            ZStack(alignment: axis == .horizontal ? .leading : .center) {
-                                // While rotating, as wide as the widest of the provider's numbers, so the island
-                                // keeps its width.
-                                if rotating {
-                                    ForEach(Array(Set(provider.windows.map { percent($0, at: now) })), id: \.self) {
-                                        Text($0).hidden()
-                                    }
-                                }
-                                Text(percent(window, at: now))
-                                    .foregroundStyle(left <= Double(settings.warnAt) ? settings.level(left) : Theme.primary)
-                                    .contentTransition(.numericText())
-                            }
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            if rotating {
-                                WindowTag(tag: window.tag, all: provider.windows.map(\.tag), axis: axis)
-                            }
-                        }
-                        .help("\(provider.name) · \(window.label): \(shown)% \(settings.quotaWord)")
-                        .animation(.smooth(duration: 0.7), value: window.id)
-                    }
+                ForEach(rings) { ring in
+                    ringView(ring, now: now)
+                        .transition(.scale(scale: 0.3).combined(with: .opacity))
                 }
             }
+            .animation(Theme.shuffle, value: rings.map(\.id))
         }
+    }
+
+    private func ringView(_ ring: Ring, now: Date) -> some View {
+        let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 3))
+        let left = ring.window.remaining(at: now)
+        let showTag = ring.tagged && (settings.ringTags == .always || hovering)
+        return layout {
+            RingGauge(fraction: settings.shown(left) / 100, color: Theme.accent(ring.provider))
+                .frame(width: 12, height: 12)
+            if numbers {
+                ZStack(alignment: axis == .horizontal ? .leading : .center) {
+                    // As wide as the widest number this ring can show, so the island keeps its width as it turns.
+                    ForEach(Array(Set(ring.range.map { percent($0, at: now) })), id: \.self) { Text($0).hidden() }
+                    Text(percent(ring.window, at: now))
+                        .foregroundStyle(left <= Double(settings.warnAt) ? settings.level(left) : Theme.primary)
+                        .contentTransition(.numericText())
+                }
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            }
+            if ring.tagged {
+                WindowTag(tag: ring.window.tag, all: ring.range.map(\.tag), axis: axis, shown: showTag)
+            }
+        }
+        .help("\(ring.provider.name) · \(ring.window.label): \(percent(ring.window, at: now)) \(settings.quotaWord)")
+        .animation(.smooth(duration: 0.7), value: ring.window.id)
     }
 
     private func percent(_ window: LimitWindow, at now: Date) -> String {
@@ -289,6 +331,8 @@ private struct WindowTag: View {
     let tag: String
     let all: [String]
     let axis: Axis
+    /// Tucked away, the tag takes no room, so hiding it narrows the island.
+    var shown = true
 
     var body: some View {
         ZStack(alignment: axis == .horizontal ? .leading : .center) {
@@ -303,6 +347,11 @@ private struct WindowTag: View {
         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
         .foregroundStyle(Theme.muted)
         .fixedSize()
+        .frame(width: !shown && axis == .horizontal ? 0 : nil, height: !shown && axis == .vertical ? 0 : nil,
+               alignment: .leading)
+        .opacity(shown ? 1 : 0)
+        .blur(radius: shown ? 0 : 3)
+        .clipped()
     }
 }
 
@@ -396,7 +445,18 @@ private struct ExpandedIsland: View {
         }
 
         VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(title: "Limits", isOpen: isOpen(.limits)) { toggle(.limits) }
+            let pins = settings.value.pinnedWindows.count
+            // The island's rings, live: the collapsed island isn't on screen while this one is open.
+            SectionHeader(
+                title: "Limits",
+                detail: pins > 0 ? "\(pins) pinned" : nil,
+                accessory: AnyView(ViewThatFits(in: .horizontal) {
+                    lineup(numbers: true)
+                    lineup(numbers: false)
+                }
+                .help("What the collapsed island shows. Click a limit below to pin it there.")),
+                isOpen: isOpen(.limits)
+            ) { toggle(.limits) }
             if isOpen(.limits) {
                 LimitsGrid(providers: settings.value.visible(store.providers), settings: settings.value, now: now)
             }
@@ -464,6 +524,12 @@ private struct ExpandedIsland: View {
                 settings.value.collapsedSections.remove(section)
             }
         }
+    }
+
+    private func lineup(numbers: Bool) -> some View {
+        LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value, axis: .horizontal,
+                    hovering: true, numbers: numbers)
+            .fixedSize()
     }
 
     /// Sits beside the notch (or in the menu bar on Macs without one), so it stays short on both sides.
@@ -598,12 +664,12 @@ private struct LimitCard: View {
                         .lineLimit(1)
                         .padding(.top, 2)
                     ForEach(group.windows, id: \.window.id) { item in
-                        LimitBar(window: item.window, label: item.label, settings: settings, now: now)
+                        LimitBar(provider: provider, window: item.window, label: item.label, now: now)
                     }
                 }
             } else {
                 ForEach(provider.windows) { window in
-                    LimitBar(window: window, label: window.label, settings: settings, now: now)
+                    LimitBar(provider: provider, window: window, label: window.label, now: now)
                 }
             }
         }
@@ -613,45 +679,92 @@ private struct LimitCard: View {
     }
 }
 
+/// One window in a card. Clicking it pins the window to the collapsed island, or unpins it; on hover the reset
+/// time gives way to the pin, and a pinned window keeps a small pin in its provider's colour.
 private struct LimitBar: View {
+    let provider: ProviderLimits
     let window: LimitWindow
     let label: String
-    let settings: IslandSettings
     let now: Date
+    @EnvironmentObject private var settings: SettingsStore
+    @State private var hovered = false
+    @Environment(\.usesAppKitViews) private var usesAppKitViews
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let value = settings.value
+        let pinned = value.isPinned(window, of: provider)
         let left = window.remaining(at: now)
-        let shown = settings.shown(left)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(label)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text("\(Int(shown.rounded()))%")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.primary)
-                    .help("\(Int(shown.rounded()))% of this quota \(settings.quotaWord)")
-                if let resetsAt = window.resetsAt, resetsAt > now {
-                    Text(Format.duration(resetsAt.timeIntervalSince(now)))
-                        .font(.system(size: 10))
+        let shown = value.shown(left)
+        Button(action: togglePin) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(label)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                    if pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .rotationEffect(.degrees(45))
+                            .foregroundStyle(Theme.accent(provider))
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.3).combined(with: .opacity))
+                    }
+                    Spacer(minLength: 4)
+                    Text("\(Int(shown.rounded()))%")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(Theme.muted)
-                        .help("Resets \(resetsAt.formatted(date: .abbreviated, time: .shortened))")
+                        .foregroundStyle(Theme.primary)
+                    // The reset time keeps the slot's width while the pin shows, so the number doesn't move.
+                    ZStack(alignment: .trailing) {
+                        if let resetsAt = window.resetsAt, resetsAt > now {
+                            Text(Format.duration(resetsAt.timeIntervalSince(now)))
+                                .font(.system(size: 10))
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.muted)
+                                .opacity(hovered ? 0 : 1)
+                                .blur(radius: hovered && !reduceMotion ? 3 : 0)
+                        }
+                        if hovered {
+                            Image(systemName: pinned ? "pin.slash.fill" : "pin.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(pinned ? Theme.secondary : Theme.accent(provider))
+                                .transition(swap)
+                        }
+                    }
                 }
-            }
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.1))
-                    Capsule()
-                        .fill(settings.level(left))
-                        .frame(width: max(4, proxy.size.width * shown / 100))
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.1))
+                        Capsule()
+                            .fill(value.level(left))
+                            .frame(width: max(4, proxy.size.width * shown / 100))
+                    }
                 }
+                .frame(height: 4)
             }
-            .frame(height: 4)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovered ? Color.white.opacity(0.06) : .clear))
+            .padding(.horizontal, -5)
+            .padding(.vertical, -3)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(pinned ? "Unpin from the island" : "Pin \(provider.name) · \(window.label) to the island")
+        .background {
+            if usesAppKitViews {
+                HoverTracker { inside in withAnimation(.easeOut(duration: 0.15)) { hovered = inside } }
+            }
+        }
+    }
+
+    private func togglePin() {
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { settings.value.togglePin(window, of: provider) }
+    }
+
+    private var swap: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.6, anchor: .trailing)).combined(with: .blurred)
     }
 }
 
@@ -660,6 +773,8 @@ private struct SectionHeader: View {
     let title: String
     var count: Int?
     var detail: String?
+    /// Drawn before the count, such as the Limits section's lineup of the collapsed island's rings.
+    var accessory: AnyView?
     let isOpen: Bool
     let toggle: () -> Void
     @State private var hovered = false
@@ -671,6 +786,7 @@ private struct SectionHeader: View {
                 Text(title.uppercased()).tracking(0.6)
                 if let detail { Text("· \(detail)").fontWeight(.regular) }
                 Spacer(minLength: 8)
+                if let accessory { accessory }
                 if let count { Text("\(count)").contentTransition(.numericText()) }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8, weight: .bold))

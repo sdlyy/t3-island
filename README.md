@@ -16,8 +16,13 @@ middle of the menu bar, showing your T3 Code threads and the usage limits of you
   On the right, one ring per provider (Claude, Codex, Antigravity…) with the quota left (100% = untouched,
   0% = used up). Every 10 s each ring sweeps to the provider's next window, and a tag says which one it shows:
   `5h`, `7d`, and the model family's initial when a window has one, such as `7d·F` for Claude's weekly Fable
-  limit or `5h·G` for Antigravity's Gemini models. Settings can pin it to the 5-hour, the weekly or the lowest
-  window instead. The number turns amber at 40% left and red at 15%.
+  limit or `5h·G` for Antigravity's Gemini models. Settings can fix it to the 5-hour, the weekly or the lowest
+  window instead, or show nothing but pinned windows. The number turns amber at 40% left and red at 15%.
+  Over a notch, each side of the island is only as wide as what it shows.
+- **Pinning:** click any limit in the expanded island (hover shows a pin where its reset time was) to give that
+  window its own ring in the collapsed island, tagged with its name; click it again to unpin. A provider with
+  pinned windows shows only those. The Limits header shows the collapsed island's rings live, so you see a
+  pinned ring arrive. Tags can stay out of the way until you hover the island (Settings → Window tags).
   On a display without a notch it sits in the middle of the menu bar:
 
   <img src="docs/compact.png" alt="The compact island in the middle of a menu bar on a display without a notch">
@@ -48,7 +53,8 @@ middle of the menu bar, showing your T3 Code threads and the usage limits of you
 
 Changes apply immediately and are saved in UserDefaults (`defaults delete local.t3island settings` resets them).
 
-- **Limits:** which window the collapsed island shows (each in turn, 5-hour, weekly or lowest), quota left or used, the warn (amber) and critical (red) thresholds, and which providers to show.
+- **Limits:** which window the collapsed island shows for providers with nothing pinned (each in turn, 5-hour,
+  weekly, lowest or nothing), window tags always or on hover, unpin all, quota left or used, the warn (amber) and critical (red) thresholds, and which providers to show.
 - **Threads:** show working threads, threads waiting on you, idle threads, and how many faces per group.
 - **Behaviour:** which displays show the island, open on hover instead of click, snooze and settle threads (on by default), and launch at login.
 
