@@ -116,12 +116,11 @@ final class IslandController: NSObject {
                     hasNotch: false
                 )
             }
-            // The panel reaches down to the usable area's bottom, which caps how tall the expanded island grows,
-            // and stays on screen near a corner; the island inside it then sits off its centre.
+            // The panel spans the screen, so a long row of rings is never cut off, and reaches down to the usable
+            // area's bottom, which caps how tall the expanded island grows.
             let height = frame.maxY - visible.minY - Self.bottomMargin
-            let x = min(max(centre - width / 2, frame.minX), frame.maxX - width)
-            panel = NSRect(x: x, y: frame.maxY - height, width: width, height: height)
-            state.along = centre - x
+            panel = NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+            state.along = centre - frame.minX
         case .left, .right:
             let height = visible.height - 2 * Self.sideMargin
             let x = placement.edge == .left ? visible.minX : visible.maxX - width

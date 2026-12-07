@@ -7,9 +7,9 @@ enum IslandSection: String, Codable {
     case limits, waiting, working, snoozed
 }
 
-/// Which limit window the collapsed island shows per provider.
+/// Which limit window the collapsed island shows for a provider with no pinned window.
 enum IslandWindow: String, Codable, CaseIterable {
-    case rotate, session, weekly, tightest
+    case rotate, session, weekly, tightest, pinnedOnly
 
     var title: String {
         switch self {
@@ -17,11 +17,24 @@ enum IslandWindow: String, Codable, CaseIterable {
         case .session: "5-hour window"
         case .weekly: "Weekly window"
         case .tightest: "Whichever is lowest"
+        case .pinnedOnly: "Nothing (pinned only)"
         }
     }
 
     /// T3's window kind to pick, or nil for the tightest of all.
-    var kind: String? { self == .tightest || self == .rotate ? nil : rawValue }
+    var kind: String? { self == .session || self == .weekly ? rawValue : nil }
+}
+
+/// When the collapsed island names the window each ring shows.
+enum RingTags: String, Codable, CaseIterable {
+    case always, hover
+
+    var title: String {
+        switch self {
+        case .always: "Always"
+        case .hover: "On hover"
+        }
+    }
 }
 
 /// Which displays show the island. A chosen display keeps its name for when it's not connected.
@@ -79,6 +92,9 @@ struct IslandSettings: Codable, Equatable {
     var openOnHover = false
     var threadActions = true
     var islandWindow = IslandWindow.rotate
+    /// Windows pinned to the collapsed island, as "provider/window" ids.
+    var pinnedWindows: Set<String> = []
+    var ringTags = RingTags.always
     var display = IslandDisplay.automatic
     var placement = IslandPlacement()
     var collapsedSections: Set<IslandSection> = [.snoozed]
@@ -91,6 +107,17 @@ struct IslandSettings: Codable, Equatable {
     func level(_ left: Double) -> Color {
         left <= Double(criticalAt) ? Theme.failed : left <= Double(warnAt) ? Theme.needsYou : Theme.working
     }
+
+    func isPinned(_ window: LimitWindow, of provider: ProviderLimits) -> Bool {
+        pinnedWindows.contains(Self.pin(window, of: provider))
+    }
+
+    mutating func togglePin(_ window: LimitWindow, of provider: ProviderLimits) {
+        let key = Self.pin(window, of: provider)
+        if pinnedWindows.remove(key) == nil { pinnedWindows.insert(key) }
+    }
+
+    private static func pin(_ window: LimitWindow, of provider: ProviderLimits) -> String { "\(provider.id)/\(window.id)" }
 
     func visible(_ providers: [ProviderLimits]) -> [ProviderLimits] {
         providers.filter { !hiddenProviders.contains($0.id) }
@@ -169,8 +196,20 @@ private struct SettingsView: View {
     var body: some View {
         Form {
             Section("Limits") {
-                Picker("Collapsed island shows", selection: $settings.value.islandWindow) {
+                Picker(selection: $settings.value.islandWindow) {
                     ForEach(IslandWindow.allCases, id: \.self) { Text($0.title).tag($0) }
+                } label: {
+                    Text("Collapsed island shows")
+                    Text("For providers with no pinned window. Hover a limit in the open island to pin it.")
+                }
+                Picker("Window tags", selection: $settings.value.ringTags) {
+                    ForEach(RingTags.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                if !settings.value.pinnedWindows.isEmpty {
+                    LabeledContent("Pinned windows: \(settings.value.pinnedWindows.count)") {
+                        Button("Unpin all") { settings.value.pinnedWindows = [] }
+                    }
                 }
                 Picker("Show", selection: $settings.value.showQuotaLeft) {
                     Text("Quota left").tag(true)
