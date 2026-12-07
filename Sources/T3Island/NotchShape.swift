@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// A black tab hanging from the top edge: concave "shoulders" where it meets the screen edge,
-/// rounded bottom corners. Both radii animate, so the compact tab morphs into the expanded panel.
+/// A black tab hanging from a screen edge: concave "shoulders" where it meets the edge,
+/// rounded far corners. Both radii animate, so the compact tab morphs into the expanded panel.
 struct NotchShape: Shape {
     var bottomRadius: CGFloat
     var shoulder: CGFloat
+    var edge = IslandEdge.top
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(bottomRadius, shoulder) }
@@ -12,6 +13,16 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        guard edge != .top else { return topTab(in: rect) }
+        // A side tab is the top one with its axes swapped: along the edge is y, away from it is x.
+        let tab = topTab(in: CGRect(x: 0, y: 0, width: rect.height, height: rect.width))
+        let swap = edge == .left
+            ? CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+            : CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: rect.width, ty: 0)
+        return tab.applying(swap.concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY)))
+    }
+
+    private func topTab(in rect: CGRect) -> Path {
         let s = max(0, min(shoulder, rect.width / 4, rect.height / 2))
         let r = max(0, min(bottomRadius, (rect.width - 2 * s) / 2, rect.height - s))
         let left = rect.minX + s, right = rect.maxX - s

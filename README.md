@@ -18,6 +18,12 @@ middle of the menu bar, showing your T3 Code threads and the usage limits of you
   On a display without a notch it sits in the middle of the menu bar:
 
   <img src="docs/compact.png" alt="The compact island in the middle of a menu bar on a display without a notch">
+- **Moving it:** drag the island along the menu bar to uncover menu bar items, or to the left or right edge of
+  the screen, where it becomes a narrow tab and opens sideways. While you drag, it sticks to the nearest edge.
+  On the menu bar, a spot that would put it under the notch puts it back around the notch, since the notch
+  would hide it. Every display uses the same spot; Settings → Position → Reset puts it back in the middle.
+
+  <img src="docs/compact-side.png" width="410" alt="The compact island as a narrow tab on the right edge of the screen: faces for waiting and working threads above the quota rings">
 - **Expanded:** click the island. It shows a card per provider (session and weekly windows, time to reset;
   Antigravity's grouped by model family, and T3's hint for a provider whose limits it can't read yet, such as
   signing in or allowing usage access),
