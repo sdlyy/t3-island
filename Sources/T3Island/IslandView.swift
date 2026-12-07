@@ -298,15 +298,18 @@ private struct LimitGlance: View {
         let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 3))
         let left = ring.window.remaining(at: now)
         let showTag = ring.tagged && (settings.ringTags == .always || hovering)
+        let blocker = ring.provider.blocker(of: ring.window, at: now)
         return layout {
-            RingGauge(fraction: settings.shown(left) / 100, color: Theme.accent(ring.provider))
+            RingGauge(fraction: settings.shown(left) / 100, color: Theme.accent(ring.provider), blocked: blocker != nil)
                 .frame(width: 12, height: 12)
             if numbers {
                 ZStack(alignment: axis == .horizontal ? .leading : .center) {
                     // As wide as the widest number this ring can show, so the island keeps its width as it turns.
                     ForEach(Array(Set(ring.range.map { percent($0, at: now) })), id: \.self) { Text($0).hidden() }
                     Text(percent(ring.window, at: now))
-                        .foregroundStyle(left <= Double(settings.warnAt) ? settings.level(left) : Theme.primary)
+                        .foregroundStyle(blocker != nil ? Theme.muted
+                            : left <= Double(settings.warnAt) ? settings.level(left) : Theme.primary)
+                        .strikethrough(blocker != nil, color: Theme.failed)
                         .contentTransition(.numericText())
                 }
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -316,8 +319,10 @@ private struct LimitGlance: View {
                 WindowTag(tag: ring.window.tag, all: ring.range.map(\.tag), axis: axis, shown: showTag)
             }
         }
-        .help("\(ring.provider.name) · \(ring.window.label): \(percent(ring.window, at: now)) \(settings.quotaWord)")
+        .help("\(ring.provider.name) · \(ring.window.label): \(percent(ring.window, at: now)) \(settings.quotaWord)"
+            + (blocker.map { " but unusable: \($0.label) is used up" + Blocked.until($0, now: now) } ?? ""))
         .animation(.smooth(duration: 0.7), value: ring.window.id)
+        .animation(Theme.act, value: blocker?.id)
     }
 
     private func percent(_ window: LimitWindow, at now: Date) -> String {
@@ -358,15 +363,31 @@ private struct WindowTag: View {
 private struct RingGauge: View {
     let fraction: Double
     let color: Color
+    /// Quota left that can't be used, because a longer window ran out: the arc goes grey around a lock.
+    var blocked = false
 
     var body: some View {
         ZStack {
             Circle().stroke(Color.white.opacity(0.16), lineWidth: 2.4)
             Circle()
                 .trim(from: 0, to: max(0.02, min(1, fraction)))
-                .stroke(color, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                .stroke(blocked ? Theme.muted : color, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
+            if blocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 5.5, weight: .bold))
+                    .foregroundStyle(Theme.failed)
+                    .transition(.scale(scale: 0.3).combined(with: .opacity))
+            }
         }
+    }
+}
+
+/// Words for a window that has quota left but can't be used.
+enum Blocked {
+    /// " until Thu 23:00", or nothing when the blocking window has no reset time.
+    static func until(_ blocker: LimitWindow, now: Date) -> String {
+        blocker.resetsAt.map { " until \(Format.clock($0, now: now))" } ?? ""
     }
 }
 
@@ -696,6 +717,7 @@ private struct LimitBar: View {
         let pinned = value.isPinned(window, of: provider)
         let left = window.remaining(at: now)
         let shown = value.shown(left)
+        let blocker = provider.blocker(of: window, at: now)
         Button(action: togglePin) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -714,7 +736,8 @@ private struct LimitBar: View {
                     Text("\(Int(shown.rounded()))%")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(Theme.primary)
+                        .foregroundStyle(blocker != nil ? Theme.muted : Theme.primary)
+                        .strikethrough(blocker != nil, color: Theme.failed)
                     // The reset time keeps the slot's width while the pin shows, so the number doesn't move.
                     ZStack(alignment: .trailing) {
                         if let resetsAt = window.resetsAt, resetsAt > now {
@@ -737,11 +760,24 @@ private struct LimitBar: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.1))
                         Capsule()
-                            .fill(value.level(left))
+                            .fill(blocker != nil ? Theme.muted : value.level(left))
                             .frame(width: max(4, proxy.size.width * shown / 100))
                     }
                 }
                 .frame(height: 4)
+                if let blocker {
+                    Label {
+                        let name = blocker.family != nil && blocker.family == window.family ? blocker.labelInFamily : blocker.label
+                        Text("Unusable: \(name) is used up" + Blocked.until(blocker, now: now))
+                    } icon: {
+                        Image(systemName: "lock.fill").font(.system(size: 8, weight: .bold))
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.failed)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity.combined(with: .offset(y: -3)))
+                }
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 3)

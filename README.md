@@ -19,6 +19,9 @@ middle of the menu bar, showing your T3 Code threads and the usage limits of you
   limit or `5h·G` for Antigravity's Gemini models. Settings can fix it to the 5-hour, the weekly or the lowest
   window instead, or show nothing but pinned windows. The number turns amber at 40% left and red at 15%.
   Over a notch, each side of the island is only as wide as what it shows.
+  A window with quota left that can't be used, because a longer one for the same models ran out (a fresh 5-hour
+  window under a used-up weekly one), turns grey around a red lock with its number struck through; its row in
+  the expanded island says which window blocks it and until when.
 - **Pinning:** click any limit in the expanded island (hover shows a pin where its reset time was) to give that
   window its own ring in the collapsed island, tagged with its name; click it again to unpin. A provider with
   pinned windows shows only those. The Limits header shows the collapsed island's rings live, so you see a

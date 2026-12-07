@@ -64,11 +64,24 @@ struct LimitWindow: Identifiable, Equatable {
         case "monthly": "30d"
         default: String(label.prefix(3))
         }
-        let windowWords = ["session", "weekly", "monthly", "5-hour", "7-day"]
-        let family = label.components(separatedBy: " · ").first { !windowWords.contains($0.lowercased()) }
-        guard let initial = family?.first, family != label else { return length }
+        guard let initial = family?.first else { return length }
         return "\(length)·\(initial.uppercased())"
     }
+
+    /// The models this window limits when its label names them ("Fable", "Gemini Models"); nil when it limits all.
+    var family: String? {
+        let parts = label.components(separatedBy: " · ")
+        guard parts.count > 1 else { return nil }
+        return parts.first { !Self.windowWords.contains($0.lowercased()) }
+    }
+
+    /// The label without its family, for where the family is already shown: "Weekly" for "Gemini Models · Weekly".
+    var labelInFamily: String {
+        guard let family else { return label }
+        return label.components(separatedBy: " · ").filter { $0 != family }.joined(separator: " · ")
+    }
+
+    private static let windowWords = ["session", "weekly", "monthly", "5-hour", "7-day"]
 
     /// Quota left, 0–100. T3 only rewrites the cache when it probes, so a window past its reset is full again.
     func remaining(at now: Date) -> Double {
@@ -91,6 +104,15 @@ struct ProviderLimits: Identifiable, Equatable {
     func tightest(at now: Date, kind: String? = nil) -> LimitWindow? {
         let ofKind = windows.filter { $0.kind == kind }
         return (ofKind.isEmpty ? windows : ofKind).min { $0.remaining(at: now) < $1.remaining(at: now) }
+    }
+
+    /// A used-up window that makes `window` unusable although it has quota left, like a weekly limit that ran out
+    /// under a fresh 5-hour one: a window for all models, or for the same family. Of several, the last to reset.
+    func blocker(of window: LimitWindow, at now: Date) -> LimitWindow? {
+        guard window.remaining(at: now) > 0 else { return nil }
+        return windows
+            .filter { $0.id != window.id && $0.remaining(at: now) <= 0 && ($0.family == nil || $0.family == window.family) }
+            .max { ($0.resetsAt ?? .distantFuture) < ($1.resetsAt ?? .distantFuture) }
     }
 
     /// The window to show at `now` when the island steps through each one in T3's order, every `seconds`.
