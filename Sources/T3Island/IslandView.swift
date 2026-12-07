@@ -11,8 +11,15 @@ final class IslandState: ObservableObject {
     @Published var expanded = false
     @Published var hovering = false
     @Published var notch = NotchMetrics(width: 0, height: 24, hasNotch: false)
-    /// Last laid-out size of the island, for hit-testing the mouse in screen space.
-    var shapeSize: CGSize = .zero
+    @Published var edge = IslandEdge.top
+    /// Where the island's centre sits along its edge, from the panel's left or top; nil centres it.
+    @Published var along: CGFloat?
+    /// Last laid-out frame of the island in the panel (top-left origin), for hit-testing the mouse in screen space.
+    var shapeFrame: CGRect = .zero {
+        didSet { if edge == .top && !notch.hasNotch && !expanded { menuBarWidth = shapeFrame.width } }
+    }
+    /// Width of the compact island in the menu bar away from the notch, to tell when it would cover the notch.
+    private(set) var menuBarWidth: CGFloat = 0
 }
 
 struct IslandView: View {
@@ -21,41 +28,86 @@ struct IslandView: View {
     let onToggle: () -> Void
     let onOpen: (T3Thread?) -> Void
     let onSettings: () -> Void
+    /// Called while the compact island is dragged, and once more with `true` when it's dropped.
+    var onMove: (_ ended: Bool) -> Void = { _ in }
 
     static let expandedWidth: CGFloat = 440
     static let earWidth: CGFloat = 46
+    /// The expanded island's header on a side edge, where there's no menu bar to match.
+    static let sideHeaderHeight: CGFloat = 30
 
     var body: some View {
         let expanded = state.expanded
+        let edge = state.edge
         let shoulder: CGFloat = expanded ? 14 : 6
-        let shape = NotchShape(bottomRadius: expanded ? 22 : 9, shoulder: shoulder)
-
-        VStack(spacing: 0) {
-            if expanded {
-                ExpandedIsland(store: store, headerHeight: state.notch.height, onOpen: onOpen, onSettings: onSettings)
-                    .padding(.horizontal, shoulder + 12)
-                    .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
-                            .animation(.easeOut(duration: 0.22).delay(0.08)),
-                        removal: .opacity.animation(.easeIn(duration: 0.1))
-                    ))
-            } else {
-                CompactIsland(store: store, notch: state.notch, hovering: state.hovering)
-                    .padding(.horizontal, shoulder)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onToggle)
-                    .transition(.opacity.animation(.easeOut(duration: 0.15)))
-            }
+        let shape = NotchShape(bottomRadius: expanded ? 22 : 9, shoulder: shoulder, edge: edge)
+        // The shoulders sit at both ends of the attached side, so they pad along the edge.
+        let expandedPadding = edge == .top
+            ? EdgeInsets(top: 0, leading: shoulder + 12, bottom: 0, trailing: shoulder + 12)
+            : EdgeInsets(top: shoulder, leading: 14, bottom: shoulder, trailing: 14)
+        let anchor: UnitPoint = switch edge {
+        case .top: .top
+        case .left: .leading
+        case .right: .trailing
         }
-        .frame(width: expanded ? Self.expandedWidth : nil)
-        // Content fading out while the island shrinks must stay inside it, not spill over the screen.
-        .clipShape(shape)
-        .background(shape.fill(Theme.island).shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 14, y: 4))
-        .onGeometryChange(for: CGSize.self, of: \.size) { state.shapeSize = $0 }
-        // Thread updates shuffle faces, rows and the island's outline together.
-        .animation(store.motion, value: store.threads)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+        EdgePin(edge: edge, along: state.along) {
+            VStack(spacing: 0) {
+                if expanded {
+                    ExpandedIsland(store: store, headerHeight: edge == .top ? state.notch.height : Self.sideHeaderHeight,
+                                   onOpen: onOpen, onSettings: onSettings)
+                        .padding(expandedPadding)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: anchor))
+                                .animation(.easeOut(duration: 0.22).delay(0.08)),
+                            removal: .opacity.animation(.easeIn(duration: 0.1))
+                        ))
+                } else {
+                    CompactIsland(store: store, notch: state.notch, edge: edge, hovering: state.hovering)
+                        .padding(edge == .top ? .horizontal : .vertical, shoulder)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onToggle)
+                        .gesture(DragGesture(minimumDistance: 4)
+                            .onChanged { _ in onMove(false) }
+                            .onEnded { _ in onMove(true) })
+                        .transition(.opacity.animation(.easeOut(duration: 0.15)))
+                }
+            }
+            .frame(width: expanded ? Self.expandedWidth : nil)
+            // Content fading out while the island shrinks must stay inside it, not spill over the screen.
+            .clipShape(shape)
+            .background(shape.fill(Theme.island).shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 14, y: 4))
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { state.shapeFrame = $0 }
+            // Thread updates shuffle faces, rows and the island's outline together.
+            .animation(store.motion, value: store.threads)
+        }
         .ignoresSafeArea()
+    }
+}
+
+/// Fills what it's offered and pins the island to its edge in it, centred at `along` (or in the middle)
+/// but kept inside, so an island near a screen corner opens towards the screen.
+private struct EdgePin: Layout {
+    let edge: IslandEdge
+    let along: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(proposal) ?? .zero
+        return CGSize(width: proposal.width ?? size.width, height: proposal.height ?? size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let island = subviews.first else { return }
+        let size = island.sizeThatFits(ProposedViewSize(bounds.size))
+        func start(_ length: CGFloat, in span: CGFloat) -> CGFloat {
+            max(0, min((along ?? span / 2) - length / 2, span - length))
+        }
+        let origin = switch edge {
+        case .top: CGPoint(x: bounds.minX + start(size.width, in: bounds.width), y: bounds.minY)
+        case .left: CGPoint(x: bounds.minX, y: bounds.minY + start(size.height, in: bounds.height))
+        case .right: CGPoint(x: bounds.maxX - size.width, y: bounds.minY + start(size.height, in: bounds.height))
+        }
+        island.place(at: origin, proposal: ProposedViewSize(size))
     }
 }
 
@@ -64,12 +116,30 @@ struct IslandView: View {
 private struct CompactIsland: View {
     @ObservedObject var store: Store
     let notch: NotchMetrics
+    let edge: IslandEdge
     let hovering: Bool
     @EnvironmentObject private var settings: SettingsStore
     @State private var leftWidth: CGFloat = 0
     @State private var rightWidth: CGFloat = 0
 
     var body: some View {
+        if edge == .top { menuBar } else { side }
+    }
+
+    /// On a side edge: a narrow tab, faces above the rings, that sticks out a little further on hover.
+    private var side: some View {
+        VStack(spacing: 10) {
+            ThreadGlance(threads: settings.value.visible(store.threads), settings: settings.value, size: 20,
+                         axis: .vertical)
+            LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value, axis: .vertical)
+        }
+        .fixedSize()
+        .padding(.vertical, 8 + (hovering ? 4 : 0))
+        .padding(.horizontal, 7)
+        .padding(edge == .left ? .trailing : .leading, hovering ? 4 : 0)
+    }
+
+    @ViewBuilder private var menuBar: some View {
         // Over a notch both ears take the wider one's width so the island stays centred on it;
         // without a notch each ear just fits its content.
         let grow: CGFloat = hovering ? 8 : 0
@@ -77,7 +147,7 @@ private struct CompactIsland: View {
 
         HStack(spacing: 0) {
             ThreadGlance(threads: settings.value.visible(store.threads), settings: settings.value,
-                         size: min(20, notch.height - 6))
+                         size: min(20, notch.height - 6), axis: .horizontal)
                 .fixedSize()
                 .onGeometryChange(for: CGFloat.self, of: \.size.width) { width in
                     withAnimation(Theme.shuffle) { leftWidth = width }
@@ -85,7 +155,7 @@ private struct CompactIsland: View {
                 .frame(width: ear, alignment: .trailing)
                 .padding(.trailing, 6)
             Color.clear.frame(width: notch.hasNotch ? notch.width : 4)
-            LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value)
+            LimitGlance(providers: settings.value.visible(store.providers), settings: settings.value, axis: .horizontal)
                 .fixedSize()
                 .onGeometryChange(for: CGFloat.self, of: \.size.width) { rightWidth = $0 }
                 .frame(width: ear, alignment: .leading)
@@ -101,13 +171,16 @@ private struct ThreadGlance: View {
     let threads: [T3Thread]
     let settings: IslandSettings
     let size: CGFloat
+    let axis: Axis
     /// Lets a face slide across when its thread moves between the waiting and working groups.
     @Namespace private var faces
 
     var body: some View {
         let working = settings.showWorking ? threads.filter { $0.mood.isBusy } : []
         let waiting = settings.showWaiting ? threads.filter { !$0.mood.isBusy } : []
-        HStack(spacing: 6) {
+        let divider = CGSize(width: 1, height: size * 0.6)
+        let glance = stack(spacing: 6)
+        glance {
             if working.isEmpty && waiting.isEmpty && (settings.showWorking || settings.showWaiting) {
                 BlobAvatar(seed: "t3-island", mood: .idle, size: size, muted: true)
             }
@@ -115,7 +188,9 @@ private struct ThreadGlance: View {
                 group(waiting)
             }
             if !working.isEmpty && !waiting.isEmpty {
-                Capsule().fill(Color.white.opacity(0.22)).frame(width: 1, height: size * 0.6)
+                Capsule().fill(Color.white.opacity(0.22))
+                    .frame(width: axis == .horizontal ? divider.width : divider.height,
+                           height: axis == .horizontal ? divider.height : divider.width)
             }
             if !working.isEmpty {
                 group(working)
@@ -123,9 +198,14 @@ private struct ThreadGlance: View {
         }
     }
 
+    private func stack(spacing: CGFloat) -> AnyLayout {
+        axis == .horizontal ? AnyLayout(HStackLayout(spacing: spacing)) : AnyLayout(VStackLayout(spacing: spacing))
+    }
+
     private func group(_ threads: [T3Thread]) -> some View {
-        HStack(spacing: 3) {
-            HStack(spacing: -size * 0.3) {
+        let group = stack(spacing: 3), overlapping = stack(spacing: -size * 0.3)
+        return group {
+            overlapping {
                 ForEach(threads.prefix(settings.facesPerGroup)) { thread in
                     BlobAvatar(seed: thread.id, mood: thread.mood, size: size)
                         .matchedGeometryEffect(id: thread.id, in: faces)
@@ -146,11 +226,15 @@ private struct ThreadGlance: View {
 private struct LimitGlance: View {
     let providers: [ProviderLimits]
     let settings: IslandSettings
+    /// Along the menu bar each ring has its number beside it; on a side edge, below it.
+    let axis: Axis
 
     var body: some View {
+        let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
+        let ring = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 3))
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
             let now = timeline.date
-            HStack(spacing: 8) {
+            stack {
                 if !providers.isEmpty && providers.allSatisfy({ $0.windows.isEmpty }) {
                     Text("–").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted)
                 }
@@ -158,7 +242,7 @@ private struct LimitGlance: View {
                     if let window = provider.tightest(at: now, kind: settings.islandWindow.kind) {
                         let left = window.remaining(at: now)
                         let shown = Int(settings.shown(left).rounded())
-                        HStack(spacing: 4) {
+                        ring {
                             RingGauge(fraction: settings.shown(left) / 100, color: Theme.accent(provider))
                                 .frame(width: 12, height: 12)
                             Text("\(shown)%")

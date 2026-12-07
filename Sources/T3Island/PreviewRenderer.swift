@@ -31,6 +31,21 @@ enum PreviewRenderer {
             save(shot, to: dir.appendingPathComponent("\(name).png"))
         }
 
+        // Moved to the right edge, below the menu bar.
+        for (name, expanded) in [("compact-side", false), ("expanded-side", true)] {
+            let state = IslandState()
+            state.expanded = expanded
+            state.edge = .right
+            state.notch = plain
+            let shot = IslandView(store: store, state: state, onToggle: {}, onOpen: { _ in }, onSettings: {})
+                .frame(width: 820, height: expanded ? 700 : 260)
+                .padding(.top, plain.height + 8)
+                .background(Desktop(notch: plain))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .environmentObject(settings)
+            save(shot, to: dir.appendingPathComponent("\(name).png"))
+        }
+
         let moods: [ThreadMood] = [.needsYou, .failed, .replied, .idle, .working, .waiting]
         let gallery = VStack(alignment: .leading, spacing: 10) {
             ForEach(moods, id: \.self) { mood in

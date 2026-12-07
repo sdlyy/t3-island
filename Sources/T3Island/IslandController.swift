@@ -2,8 +2,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Owns the islands, one per display the settings pick: places each over the notch (or menu bar centre),
-/// and makes them click-through everywhere except the island itself.
+/// Owns the islands, one per display the settings pick: places each at the settings' spot (over the notch,
+/// along the menu bar, or on a side edge), moves it when dragged, and makes them click-through everywhere
+/// except the island itself.
 @MainActor
 final class IslandController: NSObject {
     private let store: Store
@@ -11,34 +12,36 @@ final class IslandController: NSObject {
     private let settingsWindow = SettingsWindow()
     private var islands: [CGDirectDisplayID: Island] = [:]
     private var monitors: [Any] = []
-    private var displayChange: AnyCancellable?
+    private var placementChange: AnyCancellable?
 
     /// Wide enough for the expanded island plus its shadow; the transparent rest ignores the mouse.
     private static let panelWidth = IslandView.expandedWidth + 80
     /// Kept clear above the Dock or the bottom of the screen; the island scrolls rather than reach it.
     private static let bottomMargin: CGFloat = 12
+    /// Kept clear below the menu bar and above the Dock on a side edge.
+    private static let sideMargin: CGFloat = 8
 
     init(store: Store, settings: SettingsStore) {
         self.store = store
         self.settings = settings
         super.init()
 
-        placeIslands(on: settings.value.display)
+        placeIslands(on: settings.value.display, at: settings.value.placement)
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil
         )
         // @Published sends the new value before it's stored, so it's passed along rather than read back.
-        displayChange = settings.$value.map(\.display).removeDuplicates().dropFirst()
-            .sink { [weak self] display in self?.placeIslands(on: display) }
+        placementChange = settings.$value.map { ($0.display, $0.placement) }.removeDuplicates { $0 == $1 }.dropFirst()
+            .sink { [weak self] display, placement in self?.placeIslands(on: display, at: placement) }
         installMouseMonitors()
     }
 
     // MARK: Placement
 
-    @objc private func screensChanged() { placeIslands(on: settings.value.display) }
+    @objc private func screensChanged() { placeIslands(on: settings.value.display, at: settings.value.placement) }
 
-    private func placeIslands(on display: IslandDisplay) {
+    private func placeIslands(on display: IslandDisplay, at placement: IslandPlacement) {
         let screens = display.screens()
         let ids = Set(screens.map(\.displayID))
         for (id, island) in islands where !ids.contains(id) {
@@ -49,7 +52,7 @@ final class IslandController: NSObject {
         for screen in screens {
             let island = islands[screen.displayID] ?? makeIsland()
             islands[screen.displayID] = island
-            place(island, on: screen)
+            place(island, on: screen, at: placement)
             island.panel.orderFrontRegardless()
         }
         store.wantsLines = islands.values.contains { $0.state.expanded }
@@ -73,6 +76,10 @@ final class IslandController: NSObject {
                 guard let self, let island else { return }
                 setExpanded(island, false)
                 settingsWindow.show(settings: settings, store: store, on: island.panel.screen)
+            },
+            onMove: { [weak self, weak island] ended in
+                guard let self, let island else { return }
+                move(island, ended: ended)
             }
         )
         let host = IslandHostingView(rootView: root.environmentObject(settings))
@@ -81,30 +88,95 @@ final class IslandController: NSObject {
         return island
     }
 
-    private func place(_ island: Island, on screen: NSScreen) {
-        let frame = screen.frame
-        if screen.safeAreaInsets.top > 0,
-           let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            island.state.notch = NotchMetrics(
-                width: frame.width - left.width - right.width,
-                height: screen.safeAreaInsets.top,
-                hasNotch: true
-            )
-        } else {
-            let menuBar = frame.maxY - screen.visibleFrame.maxY
-            island.state.notch = NotchMetrics(
-                width: 0,
-                height: menuBar >= 20 ? menuBar : NSStatusBar.system.thickness,
-                hasNotch: false
+    private func place(_ island: Island, on screen: NSScreen, at placement: IslandPlacement) {
+        island.screen = screen
+        let state = island.state
+        let frame = screen.frame, visible = screen.visibleFrame
+        let width = Self.panelWidth
+        let panel: NSRect
+
+        switch placement.edge {
+        case .top:
+            var centre = frame.minX + frame.width * placement.position
+            if screen.safeAreaInsets.top > 0,
+               let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+                let notchWidth = frame.width - left.width - right.width
+                let notchCentre = frame.minX + left.width + notchWidth / 2
+                // Anything that would reach under the notch goes around it instead, since the notch hides it.
+                let halfIsland = (state.menuBarWidth > 0 ? state.menuBarWidth : 120) / 2
+                let overNotch = abs(centre - notchCentre) < notchWidth / 2 + halfIsland
+                if overNotch { centre = notchCentre }
+                state.notch = NotchMetrics(width: overNotch ? notchWidth : 0, height: screen.safeAreaInsets.top,
+                                           hasNotch: overNotch)
+            } else {
+                let menuBar = frame.maxY - visible.maxY
+                state.notch = NotchMetrics(
+                    width: 0,
+                    height: menuBar >= 20 ? menuBar : NSStatusBar.system.thickness,
+                    hasNotch: false
+                )
+            }
+            // The panel reaches down to the usable area's bottom, which caps how tall the expanded island grows,
+            // and stays on screen near a corner; the island inside it then sits off its centre.
+            let height = frame.maxY - visible.minY - Self.bottomMargin
+            let x = min(max(centre - width / 2, frame.minX), frame.maxX - width)
+            panel = NSRect(x: x, y: frame.maxY - height, width: width, height: height)
+            state.along = centre - x
+        case .left, .right:
+            let height = visible.height - 2 * Self.sideMargin
+            let x = placement.edge == .left ? visible.minX : visible.maxX - width
+            panel = NSRect(x: x, y: visible.minY + Self.sideMargin, width: width, height: height)
+            state.along = visible.height * placement.position - Self.sideMargin
+            state.notch = NotchMetrics(width: 0, height: NSStatusBar.system.thickness, hasNotch: false)
+        }
+        state.edge = placement.edge
+        island.panel.setFrame(panel, display: true)
+    }
+
+    // MARK: Moving
+
+    /// Follows the pointer while the compact island is dragged: the island sticks to the nearest edge
+    /// (the menu bar, or the left or right side) and slides along it. Dropping it saves the spot for every display.
+    private func move(_ island: Island, ended: Bool) {
+        guard let screen = island.screen else { return }
+        let frame = screen.frame, visible = screen.visibleFrame
+        let mouse = NSEvent.mouseLocation
+        let point = CGPoint(x: min(max(mouse.x, frame.minX), frame.maxX), y: min(max(mouse.y, frame.minY), frame.maxY))
+        let state = island.state
+
+        if island.drag == nil {
+            island.cancelPending()
+            // Keep the spot where it was grabbed under the pointer, rather than jump its centre there.
+            let shape = screenRect(of: island)
+            island.drag = Island.Drag(
+                edge: state.edge,
+                offset: state.edge == .top ? point.x - shape.midX : point.y - shape.midY
             )
         }
+        guard let drag = island.drag else { return }
 
-        // The panel reaches down to the usable area's bottom, which caps how tall the expanded island grows.
-        let size = CGSize(width: Self.panelWidth, height: frame.maxY - screen.visibleFrame.minY - Self.bottomMargin)
-        island.panel.setFrame(
-            NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height, width: size.width, height: size.height),
-            display: true
-        )
+        let distances: [(IslandEdge, CGFloat)] = [
+            (.top, frame.maxY - point.y), (.left, point.x - frame.minX), (.right, frame.maxX - point.x),
+        ]
+        let edge = distances.min { $0.1 < $1.1 }?.0 ?? .top
+        let offset = edge == drag.edge ? drag.offset : 0
+        let position = edge == .top
+            ? (point.x - offset - frame.minX) / frame.width
+            : (visible.maxY - (point.y - offset)) / visible.height
+        let placement = IslandPlacement(edge: edge, position: min(max(position, 0), 1))
+
+        if ended {
+            island.drag = nil
+            settings.value.placement = placement
+        } else {
+            place(island, on: screen, at: placement)
+        }
+    }
+
+    /// The island's outline in screen coordinates.
+    private func screenRect(of island: Island) -> CGRect {
+        let shape = island.state.shapeFrame, frame = island.panel.frame
+        return CGRect(x: frame.minX + shape.minX, y: frame.maxY - shape.maxY, width: shape.width, height: shape.height)
     }
 
     // MARK: Mouse
@@ -134,14 +206,10 @@ final class IslandController: NSObject {
 
     private func trackMouse(_ island: Island) {
         let state = island.state, panel = island.panel
-        let size = state.shapeSize
-        guard size != .zero else { return }
-        let frame = panel.frame
+        // While dragged, the island keeps the mouse and stays as it is.
+        guard state.shapeFrame.size != .zero, island.drag == nil else { return }
         let slop: CGFloat = state.expanded ? 12 : 4
-        let shape = CGRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height,
-                           width: size.width, height: size.height)
-            .insetBy(dx: -slop, dy: -slop)
-        let inside = shape.contains(NSEvent.mouseLocation)
+        let inside = screenRect(of: island).insetBy(dx: -slop, dy: -slop).contains(NSEvent.mouseLocation)
 
         if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
         if state.hovering != inside {
@@ -197,7 +265,15 @@ final class IslandController: NSObject {
 private final class Island {
     let state = IslandState()
     let panel = IslandPanel()
+    var screen: NSScreen?
+    /// Set while the island is dragged: the edge it started on, and how far along it the pointer was from its centre.
+    var drag: Drag?
     var collapseWork: DispatchWorkItem?
+
+    struct Drag {
+        let edge: IslandEdge
+        let offset: CGFloat
+    }
     var openWork: DispatchWorkItem?
 
     func cancelPending() {

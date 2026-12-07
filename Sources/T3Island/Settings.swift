@@ -42,6 +42,18 @@ enum IslandDisplay: Codable, Hashable {
     }
 }
 
+/// The screen edge the island hangs from.
+enum IslandEdge: String, Codable {
+    case top, left, right
+}
+
+/// Where the island sits on every display: an edge, and its centre's place along it,
+/// from 0 at the left (top edge) or the top (side edges) to 1 at the other end.
+struct IslandPlacement: Codable, Equatable {
+    var edge = IslandEdge.top
+    var position = 0.5
+}
+
 extension NSScreen {
     var displayID: CGDirectDisplayID {
         deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0
@@ -67,6 +79,7 @@ struct IslandSettings: Codable, Equatable {
     var threadActions = true
     var islandWindow = IslandWindow.session
     var display = IslandDisplay.automatic
+    var placement = IslandPlacement()
     var collapsedSections: Set<IslandSection> = [.snoozed]
 
     /// The number to show for a quota with `left` percent remaining.
@@ -197,6 +210,13 @@ private struct SettingsView: View {
                 } label: {
                     Text("Show on")
                     Text("Automatic picks the notch, or the main display.")
+                }
+                LabeledContent {
+                    Button("Reset") { settings.value.placement = IslandPlacement() }
+                        .disabled(settings.value.placement == IslandPlacement())
+                } label: {
+                    Text("Position")
+                    Text("Drag the island along the menu bar, or to the left or right edge of the screen.")
                 }
                 Toggle("Open on hover", isOn: $settings.value.openOnHover)
                 Toggle(isOn: threadActions) {
