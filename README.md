@@ -13,8 +13,11 @@ middle of the menu bar, showing your T3 Code threads and the usage limits of you
 
 - **Compact:** on the left, faces for threads waiting on you (questions, failures, fresh replies and
   idle unsettled threads), then a divider, then the working threads, up to 3 faces each plus a count.
-  On the right, one ring per provider (Claude, Codex, Antigravity…) with the quota left in its 5-hour window
-  (100% = untouched, 0% = used up; for Antigravity, the model family with the least left); Settings can switch this to the weekly or the lowest window. The number turns amber at 40% left and red at 15%.
+  On the right, one ring per provider (Claude, Codex, Antigravity…) with the quota left (100% = untouched,
+  0% = used up). Every 10 s each ring sweeps to the provider's next window, and a tag says which one it shows:
+  `5h`, `7d`, and the model family's initial when a window has one, such as `7d·F` for Claude's weekly Fable
+  limit or `5h·G` for Antigravity's Gemini models. Settings can pin it to the 5-hour, the weekly or the lowest
+  window instead. The number turns amber at 40% left and red at 15%.
   On a display without a notch it sits in the middle of the menu bar:
 
   <img src="docs/compact.png" alt="The compact island in the middle of a menu bar on a display without a notch">
@@ -45,7 +48,7 @@ middle of the menu bar, showing your T3 Code threads and the usage limits of you
 
 Changes apply immediately and are saved in UserDefaults (`defaults delete local.t3island settings` resets them).
 
-- **Limits:** which window the collapsed island shows (5-hour, weekly or lowest), quota left or used, the warn (amber) and critical (red) thresholds, and which providers to show.
+- **Limits:** which window the collapsed island shows (each in turn, 5-hour, weekly or lowest), quota left or used, the warn (amber) and critical (red) thresholds, and which providers to show.
 - **Threads:** show working threads, threads waiting on you, idle threads, and how many faces per group.
 - **Behaviour:** which displays show the island, open on hover instead of click, snooze and settle threads (on by default), and launch at login.
 

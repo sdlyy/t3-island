@@ -9,10 +9,11 @@ enum IslandSection: String, Codable {
 
 /// Which limit window the collapsed island shows per provider.
 enum IslandWindow: String, Codable, CaseIterable {
-    case session, weekly, tightest
+    case rotate, session, weekly, tightest
 
     var title: String {
         switch self {
+        case .rotate: "Each window in turn"
         case .session: "5-hour window"
         case .weekly: "Weekly window"
         case .tightest: "Whichever is lowest"
@@ -20,7 +21,7 @@ enum IslandWindow: String, Codable, CaseIterable {
     }
 
     /// T3's window kind to pick, or nil for the tightest of all.
-    var kind: String? { self == .tightest ? nil : rawValue }
+    var kind: String? { self == .tightest || self == .rotate ? nil : rawValue }
 }
 
 /// Which displays show the island. A chosen display keeps its name for when it's not connected.
@@ -77,7 +78,7 @@ struct IslandSettings: Codable, Equatable {
     var facesPerGroup = 3
     var openOnHover = false
     var threadActions = true
-    var islandWindow = IslandWindow.session
+    var islandWindow = IslandWindow.rotate
     var display = IslandDisplay.automatic
     var placement = IslandPlacement()
     var collapsedSections: Set<IslandSection> = [.snoozed]

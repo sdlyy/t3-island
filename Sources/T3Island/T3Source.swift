@@ -55,6 +55,21 @@ struct LimitWindow: Identifiable, Equatable {
     let usedPercent: Double
     let resetsAt: Date?
 
+    /// A few characters for the collapsed island: the window's length, then its family's initial when the label
+    /// names one, as in "7d·F" for Claude's "Weekly · Fable" or "5h·G" for Antigravity's "Gemini Models · 5-hour".
+    var tag: String {
+        let length = switch kind {
+        case "session": "5h"
+        case "weekly": "7d"
+        case "monthly": "30d"
+        default: String(label.prefix(3))
+        }
+        let windowWords = ["session", "weekly", "monthly", "5-hour", "7-day"]
+        let family = label.components(separatedBy: " · ").first { !windowWords.contains($0.lowercased()) }
+        guard let initial = family?.first, family != label else { return length }
+        return "\(length)·\(initial.uppercased())"
+    }
+
     /// Quota left, 0–100. T3 only rewrites the cache when it probes, so a window past its reset is full again.
     func remaining(at now: Date) -> Double {
         if let resetsAt, resetsAt <= now { return 100 }
@@ -76,6 +91,12 @@ struct ProviderLimits: Identifiable, Equatable {
     func tightest(at now: Date, kind: String? = nil) -> LimitWindow? {
         let ofKind = windows.filter { $0.kind == kind }
         return (ofKind.isEmpty ? windows : ofKind).min { $0.remaining(at: now) < $1.remaining(at: now) }
+    }
+
+    /// The window to show at `now` when the island steps through each one in T3's order, every `seconds`.
+    func rotating(at now: Date, every seconds: TimeInterval) -> LimitWindow? {
+        guard !windows.isEmpty else { return nil }
+        return windows[Int(now.timeIntervalSinceReferenceDate / seconds) % windows.count]
     }
 }
 
