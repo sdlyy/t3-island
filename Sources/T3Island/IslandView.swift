@@ -222,39 +222,87 @@ private struct ThreadGlance: View {
     }
 }
 
-/// One ring per provider, in the provider's colour, for the window chosen in settings (5-hour by default).
+/// One ring per provider, in the provider's colour, for the window chosen in settings: by default each window
+/// in turn, tagged with which one it is, the ring sweeping to the next every few seconds.
 private struct LimitGlance: View {
     let providers: [ProviderLimits]
     let settings: IslandSettings
     /// Along the menu bar each ring has its number beside it; on a side edge, below it.
     let axis: Axis
 
+    static let rotateEvery: TimeInterval = 10
+
     var body: some View {
         let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
         let ring = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 3))
-        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+        let rotating = settings.islandWindow == .rotate
+        TimelineView(.periodic(from: .now, by: rotating ? Self.rotateEvery : 30)) { timeline in
             let now = timeline.date
             stack {
                 if !providers.isEmpty && providers.allSatisfy({ $0.windows.isEmpty }) {
                     Text("–").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted)
                 }
                 ForEach(providers) { provider in
-                    if let window = provider.tightest(at: now, kind: settings.islandWindow.kind) {
+                    let window = rotating
+                        ? provider.rotating(at: now, every: Self.rotateEvery)
+                        : provider.tightest(at: now, kind: settings.islandWindow.kind)
+                    if let window {
                         let left = window.remaining(at: now)
                         let shown = Int(settings.shown(left).rounded())
                         ring {
                             RingGauge(fraction: settings.shown(left) / 100, color: Theme.accent(provider))
                                 .frame(width: 12, height: 12)
-                            Text("\(shown)%")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(left <= Double(settings.warnAt) ? settings.level(left) : Theme.primary)
+                            ZStack(alignment: axis == .horizontal ? .leading : .center) {
+                                // While rotating, as wide as the widest of the provider's numbers, so the island
+                                // keeps its width.
+                                if rotating {
+                                    ForEach(Array(Set(provider.windows.map { percent($0, at: now) })), id: \.self) {
+                                        Text($0).hidden()
+                                    }
+                                }
+                                Text(percent(window, at: now))
+                                    .foregroundStyle(left <= Double(settings.warnAt) ? settings.level(left) : Theme.primary)
+                                    .contentTransition(.numericText())
+                            }
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            if rotating {
+                                WindowTag(tag: window.tag, all: provider.windows.map(\.tag), axis: axis)
+                            }
                         }
                         .help("\(provider.name) · \(window.label): \(shown)% \(settings.quotaWord)")
+                        .animation(.smooth(duration: 0.7), value: window.id)
                     }
                 }
             }
         }
+    }
+
+    private func percent(_ window: LimitWindow, at now: Date) -> String {
+        "\(Int(settings.shown(window.remaining(at: now)).rounded()))%"
+    }
+}
+
+/// Which window a rotating ring shows. As wide as the provider's longest tag, so the island keeps its width
+/// as the tags change.
+private struct WindowTag: View {
+    let tag: String
+    let all: [String]
+    let axis: Axis
+
+    var body: some View {
+        ZStack(alignment: axis == .horizontal ? .leading : .center) {
+            ForEach(Array(Set(all)), id: \.self) { Text($0).hidden() }
+            Text(tag)
+                .id(tag)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .offset(y: 5)),
+                    removal: .opacity.combined(with: .offset(y: -5))
+                ))
+        }
+        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+        .foregroundStyle(Theme.muted)
+        .fixedSize()
     }
 }
 
